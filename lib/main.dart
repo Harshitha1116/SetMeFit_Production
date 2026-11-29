@@ -13,9 +13,8 @@ void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
   await Supabase.initialize(
-    url: 'https://zggvexvrazqdxfxtbfbc.supabase.co',
-    anonKey: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InpnZ3ZleHZyYXpxZHhmeHRiZmJjIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU1MTI0NzIsImV4cCI6MjExMTA4ODQ3Mn0.Z8bUbdGIny8Io_Ras6NHMZvGFhhaLkSo5zrk1eG3dXc',
-  );
+    url: 'https://szjnitnglsxsneqvrrci.supabase.co',
+    anonKey:'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InN6am5pdG5nbHN4c25lcXZycmNpIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTUwMDQxNDAsImV4cCI6MjExMDU4MDE0MH0.P3WdaQ3gUGijHG2NjgnUqYkOXLGJnEEdOX-NYLjR5-8');
 
   runApp(const ProviderScope(child: MyApp()));
 
