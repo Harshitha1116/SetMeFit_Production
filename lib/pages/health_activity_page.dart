@@ -1,6 +1,8 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:intl/intl.dart';
+import 'dart:io';
 import 'dart:ui';
 import 'dart:ui' as ui;
 import 'dart:math' as math;
@@ -1350,32 +1352,111 @@ class _ActivityTrackingPageState extends State<ActivityTrackingPage> with Ticker
     }
   }
 
+  Future<void> _syncStepsToSupabase(int steps) async {
+    if (steps <= 0) return; // Avoid overwriting existing logged steps with empty data
+    final user = Supabase.instance.client.auth.currentUser;
+    if (user == null) {
+      throw Exception("User not authenticated. Please sign in to sync steps.");
+    }
+    final todayStr = DateFormat('yyyy-MM-dd').format(DateTime.now());
+    await _upsertActivityLog(user.id, todayStr, {'steps': steps});
+    await _fetchMonthData();
+  }
+
   Future<void> _syncHealthConnectSteps() async {
     setState(() => _isHcLoading = true);
     try {
-      final permissions = await _healthConnectService.checkPermissions();
-      if (!permissions.canRead) {
+      final sdkStatus = await _healthConnectService.checkAvailability();
+      if (sdkStatus == HealthConnectSdkStatus.sdkUnavailable) {
         if (!mounted) return;
-        setState(() => _isHcLoading = false);
+        setState(() {
+          _hcSdkStatus = sdkStatus;
+          _isHcLoading = false;
+          _hcStatusMessage = "Health data is not available on this device";
+        });
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text("Read permission not granted. Please authorize first.")),
+          SnackBar(content: Text(_hcStatusMessage)),
         );
         return;
       }
+      if (sdkStatus == HealthConnectSdkStatus.sdkUnavailableProviderUpdateRequired) {
+        if (!mounted) return;
+        setState(() {
+          _hcSdkStatus = sdkStatus;
+          _isHcLoading = false;
+          _hcStatusMessage = "Health Connect requires an update/install from Play Store";
+        });
+        await _healthConnectService.installHealthConnect();
+        return;
+      }
+
+      var permissions = await _healthConnectService.checkPermissions();
+      if (!permissions.canRead) {
+        permissions = await _healthConnectService.requestPermissions();
+      }
+      if (!permissions.canRead) {
+        if (!mounted) return;
+        setState(() {
+          _hcSdkStatus = sdkStatus;
+          _hcPermissions = permissions;
+          _isHcLoading = false;
+          _hcStatusMessage = permissions.isActivityRecognitionPermanentlyDenied
+              ? "Physical activity permission permanently denied. Open Settings to enable."
+              : "Health read permission not granted";
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(permissions.isActivityRecognitionPermanentlyDenied
+                ? "Physical Activity permission is permanently denied. Tap to open Settings."
+                : "Read permission not granted. Please authorize first."),
+            action: permissions.isActivityRecognitionPermanentlyDenied
+                ? SnackBarAction(
+                    label: "SETTINGS",
+                    textColor: Colors.white,
+                    onPressed: () => openAppSettings(),
+                  )
+                : null,
+          ),
+        );
+        return;
+      }
+
       final steps = await _healthConnectService.getTodaySteps();
+      if (steps != null && steps > 0) {
+        await _syncStepsToSupabase(steps);
+      }
+
       if (!mounted) return;
       setState(() {
+        _hcSdkStatus = sdkStatus;
+        _hcPermissions = permissions;
         _hcTodaySteps = steps;
         _isHcLoading = false;
+        _hcStatusMessage = (steps != null && steps > 0)
+            ? "Synced $steps steps to SetMeFit"
+            : "Connected • No step records found for today";
       });
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text("Health Connect steps retrieved: ${steps ?? 0}")),
+        SnackBar(
+          content: Text(
+            (steps != null && steps > 0)
+                ? "Synced $steps steps to SetMeFit activity log!"
+                : "No step records found for today.",
+          ),
+          backgroundColor: (steps != null && steps > 0) ? Colors.green : Colors.orangeAccent,
+        ),
       );
     } catch (e) {
       if (!mounted) return;
-      setState(() => _isHcLoading = false);
+      setState(() {
+        _isHcLoading = false;
+        _hcStatusMessage = "Sync failed: $e";
+      });
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text("Failed to read steps: $e")),
+        SnackBar(
+          content: Text("Failed to sync steps: $e"),
+          backgroundColor: Colors.redAccent,
+        ),
       );
     }
   }
@@ -1488,20 +1569,22 @@ class _ActivityTrackingPageState extends State<ActivityTrackingPage> with Ticker
                 ),
               ),
               const SizedBox(width: 10),
-              const Expanded(
+              Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      "GOOGLE HEALTH CONNECT",
-                      style: TextStyle(
+                      (!kIsWeb && Platform.isIOS)
+                          ? "APPLE HEALTHKIT"
+                          : "GOOGLE HEALTH CONNECT",
+                      style: const TextStyle(
                         color: Colors.white,
                         fontSize: 13,
                         fontWeight: FontWeight.bold,
                         letterSpacing: 1.2,
                       ),
                     ),
-                    Text(
+                    const Text(
                       "Step Tracking & Synchronization",
                       style: TextStyle(
                         color: Colors.white54,
@@ -1614,7 +1697,7 @@ class _ActivityTrackingPageState extends State<ActivityTrackingPage> with Ticker
                   ),
                   icon: const Icon(Icons.sync, size: 16),
                   label: const Text(
-                    "READ STEPS",
+                    "SYNC HEALTH DATA",
                     style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
                   ),
                 ),

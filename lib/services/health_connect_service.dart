@@ -28,6 +28,8 @@ class HealthConnectService {
   final Health _health = Health();
   bool _isConfigured = false;
 
+  bool get isSupportedPlatform => !kIsWeb && (Platform.isAndroid || Platform.isIOS);
+
   /// Ensures Health plugin is configured
   Future<void> _ensureConfigured() async {
     if (!_isConfigured) {
@@ -36,8 +38,12 @@ class HealthConnectService {
     }
   }
 
-  /// Checks Health Connect SDK status on Android
+  /// Checks Health Connect SDK status on Android (or HealthKit availability on iOS)
   Future<HealthConnectSdkStatus?> checkAvailability() async {
+    if (kIsWeb) return HealthConnectSdkStatus.sdkUnavailable;
+    if (Platform.isIOS) {
+      return HealthConnectSdkStatus.sdkAvailable;
+    }
     if (!Platform.isAndroid) {
       return HealthConnectSdkStatus.sdkUnavailable;
     }
@@ -51,6 +57,7 @@ class HealthConnectService {
 
   /// Directs user to install / update Google Health Connect from Play Store (Android 9-13)
   Future<void> installHealthConnect() async {
+    if (kIsWeb || !Platform.isAndroid) return;
     try {
       await _health.installHealthConnect();
     } catch (e) {
@@ -60,7 +67,7 @@ class HealthConnectService {
 
   /// Checks current permissions status individually
   Future<HealthConnectPermissionsStatus> checkPermissions() async {
-    if (!Platform.isAndroid) {
+    if (!isSupportedPlatform) {
       return const HealthConnectPermissionsStatus(
         hasActivityRecognition: false,
         hasReadSteps: false,
@@ -70,6 +77,26 @@ class HealthConnectService {
 
     try {
       await _ensureConfigured();
+
+      if (Platform.isIOS) {
+        final reqStatus = await _health.getRequestStatusForAuthorization(
+          [HealthDataType.STEPS],
+          permissions: [HealthDataAccess.READ_WRITE],
+        );
+        final hasPrompted = reqStatus == HealthAuthorizationRequestStatus.unnecessary;
+        final hasWrite = await _health.hasPermissions(
+              [HealthDataType.STEPS],
+              permissions: [HealthDataAccess.WRITE],
+            ) ??
+            false;
+
+        return HealthConnectPermissionsStatus(
+          hasActivityRecognition: true,
+          isActivityRecognitionPermanentlyDenied: false,
+          hasReadSteps: hasPrompted,
+          hasWriteSteps: hasWrite,
+        );
+      }
 
       final activityRecognitionStatus = await Permission.activityRecognition.status;
       final hasActivity = activityRecognitionStatus.isGranted;
@@ -94,7 +121,7 @@ class HealthConnectService {
         hasWriteSteps: hasWrite,
       );
     } catch (e) {
-      debugPrint('Error checking Health Connect permissions: $e');
+      debugPrint('Error checking Health permissions: $e');
       return const HealthConnectPermissionsStatus(
         hasActivityRecognition: false,
         hasReadSteps: false,
@@ -103,9 +130,9 @@ class HealthConnectService {
     }
   }
 
-  /// Requests Activity Recognition and Health Connect read/write permissions
+  /// Requests Activity Recognition (Android) and Health read/write permissions
   Future<HealthConnectPermissionsStatus> requestPermissions() async {
-    if (!Platform.isAndroid) {
+    if (!isSupportedPlatform) {
       return const HealthConnectPermissionsStatus(
         hasActivityRecognition: false,
         hasReadSteps: false,
@@ -114,16 +141,18 @@ class HealthConnectService {
     }
 
     try {
-      // 1. Request Activity Recognition runtime permission
-      var activityStatus = await Permission.activityRecognition.status;
-      if (!activityStatus.isGranted) {
-        activityStatus = await Permission.activityRecognition.request();
+      if (Platform.isAndroid) {
+        // 1. Request Activity Recognition runtime permission
+        var activityStatus = await Permission.activityRecognition.status;
+        if (!activityStatus.isGranted) {
+          activityStatus = await Permission.activityRecognition.request();
+        }
       }
 
       // 2. Configure Health plugin
       await _ensureConfigured();
 
-      // 3. Request Health Connect authorization for STEPS
+      // 3. Request Health authorization for STEPS
       final types = [HealthDataType.STEPS];
       final permissions = [HealthDataAccess.READ_WRITE];
 
@@ -133,15 +162,15 @@ class HealthConnectService {
       // 4. Verify individual permissions explicitly
       return await checkPermissions();
     } catch (e) {
-      debugPrint('Error requesting Health Connect permissions: $e');
+      debugPrint('Error requesting Health permissions: $e');
       return await checkPermissions();
     }
   }
 
-  /// Reads today's total step count from Health Connect (from midnight to now)
-  /// Checks read permission and activity recognition before reading.
+  /// Reads today's total step count from Health Connect / HealthKit (from midnight to now)
+  /// Checks read permission and activity recognition before reading on Android.
   Future<int?> getTodaySteps() async {
-    if (!Platform.isAndroid) return null;
+    if (!isSupportedPlatform) return null;
 
     try {
       await _ensureConfigured();
@@ -158,16 +187,16 @@ class HealthConnectService {
       final totalSteps = await _health.getTotalStepsInInterval(midnight, now);
       return totalSteps;
     } catch (e) {
-      debugPrint('Error reading today steps from Health Connect: $e');
+      debugPrint('Error reading today steps from Health: $e');
       return null;
     }
   }
 
-  /// Writes manual steps to Health Connect
+  /// Writes manual steps to Health Connect / HealthKit
   /// Strictly requires a positive step count (> 0) and checks write permission before writing.
   /// Uses RecordingMethod.manual and a 1-minute interval ending at current time.
   Future<bool> writeManualSteps(int stepCount) async {
-    if (!Platform.isAndroid) return false;
+    if (!isSupportedPlatform) return false;
     if (stepCount <= 0) {
       throw ArgumentError('Step count must be a strictly positive integer.');
     }
@@ -182,7 +211,7 @@ class HealthConnectService {
           false;
 
       if (!hasWrite) {
-        debugPrint('Cannot write steps: Health Connect Write permission not granted.');
+        debugPrint('Cannot write steps: Health Write permission not granted.');
         return false;
       }
 
@@ -200,7 +229,7 @@ class HealthConnectService {
 
       return success;
     } catch (e) {
-      debugPrint('Error writing manual steps to Health Connect: $e');
+      debugPrint('Error writing manual steps to Health: $e');
       return false;
     }
   }
