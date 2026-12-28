@@ -20,8 +20,8 @@ final userTargetsStreamProvider = StreamProvider<Map<String, dynamic>>((ref) {
   final client = _tryGetSupabaseClient();
   if (client == null) return Stream.value(<String, dynamic>{});
 
-  final userId =
-      ref.watch(authUserIdProvider).valueOrNull ?? client.auth.currentUser?.id;
+  final userId = ref.watch(authUserIdProvider).valueOrNull ??
+      client.auth.currentUser?.id;
   return resilientLatestRowStream(
     client: client,
     table: 'user_targets',
@@ -57,8 +57,8 @@ final initialHealthScoreProvider = FutureProvider<double?>((ref) async {
   final client = _tryGetSupabaseClient();
   if (client == null) return null;
 
-  final userId =
-      ref.watch(authUserIdProvider).valueOrNull ?? client.auth.currentUser?.id;
+  final userId = ref.watch(authUserIdProvider).valueOrNull ??
+      client.auth.currentUser?.id;
   if (userId == null) return null;
 
   try {
@@ -83,16 +83,14 @@ final initialHealthScoreProvider = FutureProvider<double?>((ref) async {
 /// Replaces `StreamZip` with independent per-table subscriptions across all 6
 /// `setmefit` tables, waits for initial readiness, filters unbacked 0-kcal
 /// `diet_logs`, and merges latest valid non-null `medical_vitals`.
-final normalizedHealthDataProvider = StreamProvider<NormalizedHealthData>((
-  ref,
-) {
+final normalizedHealthDataProvider = StreamProvider<NormalizedHealthData>((ref) {
   final client = _tryGetSupabaseClient();
   if (client == null) {
     return Stream.value(const NormalizedHealthData());
   }
 
-  final userId =
-      ref.watch(authUserIdProvider).valueOrNull ?? client.auth.currentUser?.id;
+  final userId = ref.watch(authUserIdProvider).valueOrNull ??
+      client.auth.currentUser?.id;
   if (userId == null || userId.isEmpty) {
     return Stream.value(const NormalizedHealthData());
   }
@@ -115,12 +113,7 @@ final normalizedHealthDataProvider = StreamProvider<NormalizedHealthData>((
 
   void emitIfReady() {
     if (controller.isClosed) return;
-    if (!(actReady &&
-        wbReady &&
-        dietReady &&
-        vitalsReady &&
-        tongueReady &&
-        targetsReady)) {
+    if (!(actReady && wbReady && dietReady && vitalsReady && tongueReady && targetsReady)) {
       return;
     }
     controller.add(
@@ -266,39 +259,38 @@ final healthDataStreamProvider = StreamProvider<Map<String, dynamic>>((ref) {
 });
 
 /// 3. Detailed authoritative scoring breakdown (Dashboard, Wheel, Report, PDF, Profile).
-final healthScoreBreakdownProvider = Provider<AsyncValue<HealthScoreBreakdown>>(
-  (ref) {
-    final dataAsync = ref.watch(normalizedHealthDataProvider);
-    final initialAsync = ref.watch(initialHealthScoreProvider);
+final healthScoreBreakdownProvider = Provider<AsyncValue<HealthScoreBreakdown>>((ref) {
+  final dataAsync = ref.watch(normalizedHealthDataProvider);
+  final initialAsync = ref.watch(initialHealthScoreProvider);
 
-    return dataAsync.when(
-      loading: () => const AsyncValue.loading(),
-      error: (err, stack) => AsyncValue.error(err, stack),
-      data: (normalized) {
-        if (normalized.hasAnyLogs) {
-          return AsyncValue.data(HealthScoringService.evaluate(normalized));
-        }
-        return initialAsync.when(
-          loading: () => const AsyncValue.loading(),
-          error: (_, __) =>
-              AsyncValue.data(HealthScoringService.evaluate(normalized)),
-          data: (initialScore) => AsyncValue.data(
-            HealthScoringService.evaluate(
-              normalized,
-              initialProfileScore: initialScore,
-            ),
-          ),
+  return dataAsync.when(
+    loading: () => const AsyncValue.loading(),
+    error: (err, stack) => AsyncValue.error(err, stack),
+    data: (normalized) {
+      if (normalized.hasAnyLogs) {
+        return AsyncValue.data(
+          HealthScoringService.evaluate(normalized),
         );
-      },
-    );
-  },
-);
+      }
+      return initialAsync.when(
+        loading: () => const AsyncValue.loading(),
+        error: (_, __) => AsyncValue.data(HealthScoringService.evaluate(normalized)),
+        data: (initialScore) => AsyncValue.data(
+          HealthScoringService.evaluate(
+            normalized,
+            initialProfileScore: initialScore,
+          ),
+        ),
+      );
+    },
+  );
+});
 
 /// 4. Pillar scores map delegating strictly to [HealthScoringService].
 final pillarScoresProvider =
     Provider.family<Map<String, double>, Map<String, dynamic>>((ref, data) {
-      return HealthScoringService.evaluateRawMap(data).pillarMap;
-    });
+  return HealthScoringService.evaluateRawMap(data).pillarMap;
+});
 
 /// 5. Unified Final Score Provider.
 final finalScoreProvider = Provider<AsyncValue<double?>>((ref) {
