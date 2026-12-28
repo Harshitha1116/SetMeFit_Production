@@ -17,7 +17,7 @@ class HealthConnectPermissionsStatus {
   });
 
   bool get hasAll => hasActivityRecognition && hasReadSteps && hasWriteSteps;
-  bool get canRead => hasActivityRecognition && hasReadSteps;
+  bool get canRead => hasReadSteps;
   bool get canWrite => hasWriteSteps;
 }
 
@@ -48,9 +48,12 @@ class HealthConnectService {
       return HealthConnectSdkStatus.sdkUnavailable;
     }
     try {
-      return await _health.getHealthConnectSdkStatus();
+      await _ensureConfigured();
+      final status = await _health.getHealthConnectSdkStatus();
+      debugPrint('[HealthConnect] SDK availability status: $status');
+      return status;
     } catch (e) {
-      debugPrint('Error checking Health Connect availability: $e');
+      debugPrint('[HealthConnect] Error checking availability: $e');
       return HealthConnectSdkStatus.sdkUnavailable;
     }
   }
@@ -167,29 +170,137 @@ class HealthConnectService {
     }
   }
 
-  /// Reads today's total step count from Health Connect / HealthKit (from midnight to now)
-  /// Checks read permission and activity recognition before reading on Android.
+  /// Reads today's total step count from Health Connect / HealthKit (from midnight to now).
   Future<int?> getTodaySteps() async {
+    return getStepsForDate(DateTime.now());
+  }
+
+  /// Reads aggregated step count for a specific local calendar date.
+  /// Uses Health Connect's native interval aggregation so multiple sources (e.g. Google Fit + device)
+  /// are reconciled without double counting.
+  Future<int?> getStepsForDate(DateTime date) async {
     if (!isSupportedPlatform) return null;
 
     try {
       await _ensureConfigured();
 
       final permissions = await checkPermissions();
+      debugPrint(
+        '[HealthConnect] Permission check -> readSteps=${permissions.hasReadSteps}, '
+        'writeSteps=${permissions.hasWriteSteps}, activityRec=${permissions.hasActivityRecognition}',
+      );
       if (!permissions.canRead) {
-        debugPrint('Cannot read steps: Read permission or Activity Recognition not granted.');
+        debugPrint('[HealthConnect] Cannot read steps: READ_STEPS permission not granted.');
         return null;
       }
 
       final now = DateTime.now();
-      final midnight = DateTime(now.year, now.month, now.day);
+      final startOfDay = DateTime(date.year, date.month, date.day);
+      if (startOfDay.isAfter(now)) {
+        return null;
+      }
+      final isToday = date.year == now.year &&
+          date.month == now.month &&
+          date.day == now.day;
+      final endOfDay = isToday
+          ? now
+          : DateTime(date.year, date.month, date.day, 23, 59, 59, 999);
 
-      final totalSteps = await _health.getTotalStepsInInterval(midnight, now);
-      return totalSteps;
+      debugPrint('[HealthConnect] Syncing steps for $startOfDay -> $endOfDay');
+      final totalSteps = await _health.getTotalStepsInInterval(startOfDay, endOfDay);
+      debugPrint('[HealthConnect] Aggregated getTotalStepsInInterval result: $totalSteps');
+
+      if (totalSteps > 0) {
+        return totalSteps;
+      }
+
+      // Fallback check: inspect raw step data points (e.g., if Google Fit wrote records
+      // that interval aggregation returned null for on certain Android builds).
+      final points = await _health.getHealthDataFromTypes(
+        types: [HealthDataType.STEPS],
+        startTime: startOfDay,
+        endTime: endOfDay,
+      );
+      debugPrint('[HealthConnect] Raw step data points count: ${points.length}');
+      if (points.isEmpty) {
+        return totalSteps;
+      }
+
+      // Group by sourceId and take the max per source to avoid double-counting
+      // when multiple apps (e.g. Google Fit + phone) record overlapping intervals.
+      final Map<String, double> stepsBySource = {};
+      for (final p in points) {
+        final val = p.value;
+        if (val is NumericHealthValue) {
+          final src = p.sourceId.isNotEmpty ? p.sourceId : p.sourceName;
+          stepsBySource[src] = (stepsBySource[src] ?? 0.0) + val.numericValue.toDouble();
+        }
+      }
+      if (stepsBySource.isEmpty) return totalSteps;
+      final maxSourceSteps = stepsBySource.values.reduce((a, b) => a > b ? a : b).round();
+      debugPrint('[HealthConnect] Reconciled max-source steps: $maxSourceSteps');
+      return maxSourceSteps;
     } catch (e) {
-      debugPrint('Error reading today steps from Health: $e');
-      return null;
+      debugPrint('[HealthConnect] Error reading steps for $date: $e');
+      rethrow;
     }
+  }
+
+  /// Reads aggregated hourly step counts (0..23) for [date] using Health Connect's
+  /// native interval aggregation to avoid double-counting across sources.
+  Future<Map<int, int>> getHourlyStepsForDate(DateTime date) async {
+    if (!isSupportedPlatform) return const {};
+
+    await _ensureConfigured();
+    final permissions = await checkPermissions();
+    if (!permissions.canRead) return const {};
+
+    final now = DateTime.now();
+    final startOfDay = DateTime(date.year, date.month, date.day);
+    if (startOfDay.isAfter(now)) return const {};
+
+    final isToday = date.year == now.year &&
+        date.month == now.month &&
+        date.day == now.day;
+    final int maxHour = isToday ? now.hour : 23;
+
+    final Map<int, int> hourly = {};
+    for (int hour = 0; hour <= maxHour; hour++) {
+      final hStart = DateTime(date.year, date.month, date.day, hour);
+      final hEnd = (isToday && hour == now.hour)
+          ? now
+          : DateTime(date.year, date.month, date.day, hour, 59, 59, 999);
+      if (!hEnd.isAfter(hStart)) continue;
+      final total = await _health.getTotalStepsInInterval(hStart, hEnd);
+      if (total > 0) {
+        hourly[hour] = total;
+      }
+    }
+    return hourly;
+  }
+
+  /// Reads aggregated daily step totals for each calendar date in [start]..[end]
+  /// (inclusive). Returns `null` for days without permission or data.
+  Future<Map<DateTime, int?>> getDailyStepsRange(
+    DateTime start,
+    DateTime end,
+  ) async {
+    if (!isSupportedPlatform) return const {};
+
+    await _ensureConfigured();
+    final permissions = await checkPermissions();
+    if (!permissions.canRead) return const {};
+
+    final startDay = DateTime(start.year, start.month, start.day);
+    final endDay = DateTime(end.year, end.month, end.day);
+    final Map<DateTime, int?> result = {};
+
+    for (DateTime d = startDay;
+        !d.isAfter(endDay);
+        d = d.add(const Duration(days: 1))) {
+      result[d] = await getStepsForDate(d);
+    }
+    return result;
   }
 
   /// Writes manual steps to Health Connect / HealthKit
